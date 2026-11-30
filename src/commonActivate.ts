@@ -175,7 +175,8 @@ export function commonActivate(context: vscode.ExtensionContext, view: ServerMan
 		vscode.commands.registerCommand(`${extensionId}.addServer`, async () => {
 			let scope: vscode.ConfigurationScope | undefined;
 			let target: vscode.ConfigurationTarget | undefined;
-			if (vscode.workspace.workspaceFolders) {
+			// Write to trusted workspace when available
+			if (vscode.workspace.workspaceFolders && vscode.workspace.isTrusted) {
 				interface SettingsScope extends vscode.QuickPickItem {
 					scope?: vscode.ConfigurationScope;
 					target: vscode.ConfigurationTarget;
@@ -203,7 +204,7 @@ export function commonActivate(context: vscode.ExtensionContext, view: ServerMan
 				scope = choice.scope;
 				target = choice.target;
 			} else {
-				// No workspace is open, so global is the only option
+				// No trusted workspace is open, so global is the only option
 				scope = undefined;
 				target = vscode.ConfigurationTarget.Global;
 			}

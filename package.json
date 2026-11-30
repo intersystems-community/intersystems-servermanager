@@ -23,15 +23,11 @@
   ],
   "capabilities": {
     "untrustedWorkspaces": {
-      "supported": true
+      "supported": "limited",
+      "description": "Server definitions in workspace settings are ignored until the workspace is trusted, so stored credentials are not sent to a host chosen by the workspace.",
+      "restrictedConfigurations": ["intersystems.servers"]
     }
   },
-  "contributors": [
-    {
-      "name": "John Murray",
-      "email": "johnm@georgejames.com"
-    }
-  ],
   "private": true,
   "scripts": {
     "vscode:prepublish": "webpack --mode production --devtool hidden-source-map",
