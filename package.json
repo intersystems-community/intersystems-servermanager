@@ -23,7 +23,9 @@
   ],
   "capabilities": {
     "untrustedWorkspaces": {
-      "supported": true
+      "supported": "limited",
+      "description": "Server definitions in workspace settings are ignored until the workspace is trusted, so stored credentials are not sent to a host chosen by the workspace.",
+      "restrictedConfigurations": ["intersystems.servers"]
     }
   },
   "contributors": [
