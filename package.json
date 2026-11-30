@@ -28,6 +28,12 @@
       "restrictedConfigurations": ["intersystems.servers"]
     }
   },
+  "contributors": [
+    {
+      "name": "InterSystems VSCode Team",
+      "email": "vscode@intersystems.com"
+    }
+  ],
   "private": true,
   "scripts": {
     "vscode:prepublish": "webpack --mode production --devtool hidden-source-map",
