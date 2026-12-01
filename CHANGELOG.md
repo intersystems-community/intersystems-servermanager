@@ -1,3 +1,6 @@
+## 3.16.1 (01-Dec-2026)
+* Enable Workspace Trust feature on `intersystems.servers` settings (#381)
+
 ## 3.16.0 (04-Nov-2026)
 * Correct authentication provider id in package.json (#363)
 * Treat username "UnknownUser" as explicit unauthenticated access (#366)
