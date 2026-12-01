@@ -1,7 +1,7 @@
 {
   "name": "servermanager",
   "displayName": "InterSystems Server Manager",
-  "version": "3.16.1-SNAPSHOT",
+  "version": "3.16.2-SNAPSHOT",
   "publisher": "intersystems-community",
   "description": "Define connections to InterSystems servers. Browse and manage those servers.",
   "repository": {
@@ -25,7 +25,9 @@
     "untrustedWorkspaces": {
       "supported": "limited",
       "description": "Server definitions in workspace settings are ignored until the workspace is trusted, so stored credentials are not sent to a host chosen by the workspace.",
-      "restrictedConfigurations": ["intersystems.servers"]
+      "restrictedConfigurations": [
+        "intersystems.servers"
+      ]
     }
   },
   "private": true,
