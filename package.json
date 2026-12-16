@@ -212,7 +212,7 @@
                   },
                   "oauth2": {
                     "type": "object",
-                    "description": "OAuth2/OpenID Connect configuration. Required when authMethod is 'oauth2'.",
+                    "description": "OAuth2/OpenID Connect configuration.",
                     "properties": {
                       "authority": {
                         "type": "string",
@@ -227,14 +227,6 @@
                         "type": "string",
                         "description": "OAuth2 client ID for this application.",
                         "minLength": 1
-                      },
-                      "scopes": {
-                        "type": "array",
-                        "description": "Optional additional scopes to request beyond 'openid profile email'.",
-                        "items": {
-                          "type": "string"
-                        },
-                        "default": []
                       }
                     },
                     "required": [
