@@ -27,10 +27,10 @@ function isFirstTime(scope: vscode.ConfigurationScope | undefined, { name, webSe
 async function allowsUnknownUser(webServer: NormalizedServerSpec["webServer"]): Promise<boolean> {
 	try {
 		const { url, httpsAgent } = atelierTarget(webServer);
-		const response = await axios.get(encodeURI(url), { httpsAgent, validateStatus: () => true });
+		const response = await axios.get(url, { httpsAgent, validateStatus: () => true });
 		const cookies: string[] = response.headers["set-cookie"] ?? [];
 		if (cookies.length > 0) {
-			axios.head(encodeURI(`${url}?CacheLogout=end`), { httpsAgent, validateStatus: () => true, headers: { Cookie: cookies.join("; ") } })
+			axios.head(`${url}?CacheLogout=end`, { httpsAgent, validateStatus: () => true, headers: { Cookie: cookies.join("; ") } })
 				.catch((error) => logger?.warn(`Probed ${url} for unauthenticated access (to record username 'UnknownUser') but failed to end the server session it opened: ${error}`));
 		}
 		// Require a genuine Atelier server-info document, so a proxy or login page answering 200 is not mistaken for access

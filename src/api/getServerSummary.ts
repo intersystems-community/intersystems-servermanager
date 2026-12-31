@@ -1,5 +1,6 @@
 import { IJSONServerSpec, IServerName } from "@intersystems-community/intersystems-servermanager";
 import * as vscode from "vscode";
+import { urlHost } from "../atelier";
 import { legacyEmbeddedServer } from "./getServerSpec";
 
 export function getServerSummary(name: string, scope?: vscode.ConfigurationScope): IServerName | undefined {
@@ -14,5 +15,5 @@ export function getServerSummary(name: string, scope?: vscode.ConfigurationScope
 export function serverDetail(connSpec: IJSONServerSpec): string {
 	const { host, port, pathPrefix } = connSpec.webServer;
 	const scheme = connSpec.webServer.scheme || "http";
-	return `${scheme}://${host}:${port || (scheme === "https" ? 443 : 80)}${pathPrefix || ""}/`;
+	return `${scheme}://${urlHost(host)}:${port || (scheme === "https" ? 443 : 80)}${pathPrefix || ""}/`;
 }

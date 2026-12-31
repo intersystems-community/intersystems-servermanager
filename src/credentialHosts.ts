@@ -2,6 +2,7 @@
 import { IJSONServerSpec } from "@intersystems-community/intersystems-servermanager";
 import * as vscode from "vscode";
 import { legacyEmbeddedServer } from "./api/getServerSpec";
+import { urlHost } from "./atelier";
 
 interface IHostRecord {
 	/** The address the credential was saved for */
@@ -27,7 +28,7 @@ function targetsOf(setting?: IJSONServerSpec): string[] {
 	}
 	const { host, port } = setting.webServer;
 	const scheme = setting.webServer.scheme || "http";
-	const address = `${scheme}://${host}:${port || (scheme === "https" ? 443 : 80)}`.toLowerCase();
+	const address = `${scheme}://${urlHost(host)}:${port || (scheme === "https" ? 443 : 80)}`.toLowerCase();
 	return setting.oauth2 ? [address, `OAuth2 authority ${setting.oauth2.authority.replace(/\/+$/, "")}`] : [address];
 }
 

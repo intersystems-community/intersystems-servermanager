@@ -51,7 +51,7 @@ export async function addServer(
 				if (portValidation) {
 					return `Invalid port (${port}): ` + portValidation;
 				}
-				url = { scheme, host, port, pathPrefix: localURL.pathname };
+				url = { scheme, host, port, pathPrefix: decodeURI(localURL.pathname) };
 				return;
 			} catch {
 				url = undefined;

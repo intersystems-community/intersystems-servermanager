@@ -15,6 +15,7 @@ import {
 	workspace,
 } from "vscode";
 import { getServerSpec, NormalizedServerSpec } from "./api/getServerSpec";
+import { urlHost } from "./atelier";
 import { ServerManagerAuthenticationSession } from "./authenticationSession";
 import { globalState, OAuth2Authorization } from "./commonActivate";
 import { approveHosts, hostsApproved, hostsSecretKey, recordHosts, savedForElsewhere } from "./credentialHosts";
@@ -61,7 +62,7 @@ export class ServerManagerAuthenticationProvider implements AuthenticationProvid
 		return {
 			authority: oauth2.authority,
 			clientId: oauth2.clientId,
-			audience: `${spec.webServer.scheme}://${spec.webServer.host}:${spec.webServer.port}/`,
+			audience: `${spec.webServer.scheme}://${urlHost(spec.webServer.host)}:${spec.webServer.port}/`,
 		};
 	}
 
@@ -276,7 +277,7 @@ export class ServerManagerAuthenticationProvider implements AuthenticationProvid
 				inputBox.value = "";
 				inputBox.password = true;
 				inputBox.title = `${AUTHENTICATION_PROVIDER_LABEL}: Password for user '${userName}'`;
-				inputBox.placeholder = `Password for user '${userName}' on '${serverName}'${webServer ? ` (${webServer.scheme}://${webServer.host}:${webServer.port})` : ""}`;
+				inputBox.placeholder = `Password for user '${userName}' on '${serverName}'${webServer ? ` (${webServer.scheme}://${urlHost(webServer.host)}:${webServer.port})` : ""}`;
 				inputBox.prompt = "Optionally use $(key) button above to store password";
 				inputBox.ignoreFocusOut = true;
 				inputBox.buttons = [

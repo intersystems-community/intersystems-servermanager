@@ -68,7 +68,7 @@ export async function makeRESTRequest(
 		httpsAgent,
 		headers: {},
 		method,
-		url: encodeURI(endpoint ? url + "v" + String(endpoint.apiVersion) + "/" + endpoint.namespace + endpoint.path : url),
+		url: endpoint ? url + encodeURI("v" + String(endpoint.apiVersion) + "/" + endpoint.namespace + endpoint.path) : url,
 		validateStatus: (status) => {
 			return status < 500;
 		},
@@ -144,7 +144,7 @@ export async function logout({ serverName, webServer }: Pick<IServerSession, "se
 				headers: {
 					Cookie: cookies.join("; "),
 				},
-				url: encodeURI(url + "?CacheLogout=end"),
+				url: url + "?CacheLogout=end",
 				validateStatus: (status) => {
 					return status < 500;
 				},
