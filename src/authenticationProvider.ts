@@ -17,6 +17,7 @@ import {
 import { getServerSpec, NormalizedServerSpec } from "./api/getServerSpec";
 import { ServerManagerAuthenticationSession } from "./authenticationSession";
 import { globalState, OAuth2Authorization } from "./commonActivate";
+import { approveHosts, hostsApproved, hostsSecretKey, recordHosts, savedForElsewhere } from "./credentialHosts";
 import { logger } from "./logger";
 import { logout, makeRESTRequest } from "./makeRESTRequest";
 import { IOAuth2Config, performOAuth2Login, refreshOAuth2Token } from "./oauth2Flow";
@@ -106,6 +107,12 @@ export class ServerManagerAuthenticationProvider implements AuthenticationProvid
 			}
 		}
 
+		if (scopes.length || options.account) {
+			const approved = await Promise.all(sessions.map((session) => !session.accessToken
+				|| hostsApproved(this.secretStorage, ServerManagerAuthenticationProvider.credentialKey(session.id), session.serverName)));
+			sessions = sessions.filter((_, index) => approved[index]);
+		}
+
 		if (sessions.length === 1) {
 			const { id } = sessions[0];
 			// Validation may have replaced the session with a refreshed one
@@ -129,14 +136,23 @@ export class ServerManagerAuthenticationProvider implements AuthenticationProvid
 			auth.clear() as void;
 		}
 		auth.resolve({ username: scopes[1] || spec?.auth.username || await this.promptUserName(serverName) || "UnknownUser" });
-		// Return existing session if found
 		const sessionId = ServerManagerAuthenticationProvider.sessionId(serverName, auth.username);
+		const credentialKey = ServerManagerAuthenticationProvider.credentialKey(sessionId);
+		const approve = async () => {
+			if (!await approveHosts(this.secretStorage, credentialKey, serverName, auth.username)) {
+				throw new Error(`${AUTHENTICATION_PROVIDER_LABEL}: Sending the credential to a new destination was not allowed.`);
+			}
+		};
+		const saved = this._sessions.some((s) => s.id === sessionId && s.accessToken) || await this.secretStorage.get(credentialKey) !== undefined;
+		if (saved) {
+			await approve();
+		}
+		// Return existing session if found
 		const existingSession = await this.findExistingSession(sessionId);
 		if (existingSession !== undefined) {
 			return existingSession;
 		}
 		if (!auth.resolved()) {
-			const credentialKey = ServerManagerAuthenticationProvider.credentialKey(sessionId);
 			let accessToken = await this.secretStorage.get(credentialKey);
 			if (accessToken === undefined) {
 				if (auth instanceof OAuth2Authorization) {
@@ -148,7 +164,11 @@ export class ServerManagerAuthenticationProvider implements AuthenticationProvid
 						logger?.info(`OAuth2 [${sessionId}]: login complete, ${tokenSet?.refreshToken ? "refresh token stored" : "no refresh token"}`);
 					}
 				} else {
-					accessToken = await this.promptPassword(auth.username, serverName, credentialKey);
+					accessToken = await this.promptPassword(auth.username, serverName, credentialKey, spec?.webServer);
+				}
+				if (accessToken) {
+					await recordHosts(this.secretStorage, credentialKey, serverName);
+					await approve();
 				}
 			}
 			auth.resolve({ accessToken });
@@ -175,6 +195,7 @@ export class ServerManagerAuthenticationProvider implements AuthenticationProvid
 			if (await this.secretStorage.get(credentialKey) !== undefined) {
 				if (isOAuth2) {
 					await this.secretStorage.delete(credentialKey);
+					await this.secretStorage.delete(hostsSecretKey(credentialKey));
 				} else {
 					storedPasswordCredKeys.push(credentialKey);
 				}
@@ -206,7 +227,7 @@ export class ServerManagerAuthenticationProvider implements AuthenticationProvid
 				deletePasswords = (choice?.title === "Delete");
 			}
 			if (deletePasswords) {
-				await Promise.allSettled(storedPasswordCredKeys.map((e) => this.secretStorage.delete(e)));
+				await Promise.allSettled(storedPasswordCredKeys.flatMap((e) => [this.secretStorage.delete(e), this.secretStorage.delete(hostsSecretKey(e))]));
 			}
 		}
 		await this._storeStrippedSessions();
@@ -248,14 +269,14 @@ export class ServerManagerAuthenticationProvider implements AuthenticationProvid
 		}
 	}
 
-	private async promptPassword(userName: string, serverName: string, credentialKey: string): Promise<string> {
+	private async promptPassword(userName: string, serverName: string, credentialKey: string, webServer?: NormalizedServerSpec["webServer"]): Promise<string> {
 		const doInputBox = async (): Promise<string | undefined> => {
 			return await new Promise<string | undefined>((resolve, reject) => {
 				const inputBox = window.createInputBox();
 				inputBox.value = "";
 				inputBox.password = true;
 				inputBox.title = `${AUTHENTICATION_PROVIDER_LABEL}: Password for user '${userName}'`;
-				inputBox.placeholder = `Password for user '${userName}' on '${serverName}'`;
+				inputBox.placeholder = `Password for user '${userName}' on '${serverName}'${webServer ? ` (${webServer.scheme}://${webServer.host}:${webServer.port})` : ""}`;
 				inputBox.prompt = "Optionally use $(key) button above to store password";
 				inputBox.ignoreFocusOut = true;
 				inputBox.buttons = [
@@ -328,6 +349,10 @@ export class ServerManagerAuthenticationProvider implements AuthenticationProvid
 		if (!expired && ServerManagerAuthenticationProvider.checkedTokens.get(session.id) === session.accessToken) {
 			return true;
 		}
+		// Testing the session would send its credential, which needs approval first
+		if (session.accessToken && !await hostsApproved(this.secretStorage, ServerManagerAuthenticationProvider.credentialKey(session.id), session.serverName)) {
+			return true;
+		}
 		const serverSpec = await getServerSpec(session.serverName);
 		if (serverSpec) {
 			const isOAuth2 = serverSpec.auth instanceof OAuth2Authorization;
@@ -348,6 +373,10 @@ export class ServerManagerAuthenticationProvider implements AuthenticationProvid
 					return true; // Keep the refresh token and try again later
 				}
 				if (!refreshed) {
+					const credentialKey = ServerManagerAuthenticationProvider.credentialKey(session.id);
+					if (await savedForElsewhere(this.secretStorage, credentialKey, session.serverName, serverSpec.webServer)) {
+						return true;
+					}
 					if (isOAuth2) { logger?.warn(`OAuth2 [${session.id}]: refresh unavailable, signing out (re-login required)`); }
 					await this._removeSession(session.id, true);
 					return false;
@@ -476,6 +505,7 @@ export class ServerManagerAuthenticationProvider implements AuthenticationProvid
 		if (deletePassword) {
 			// Delete from secret storage
 			await this.secretStorage.delete(credentialKey);
+			await this.secretStorage.delete(hostsSecretKey(credentialKey));
 		}
 		// Always clear the private refresh token when the session goes away
 		await this.secretStorage.delete(ServerManagerAuthenticationProvider.oauth2SecretKey(sessionId));

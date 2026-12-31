@@ -7,6 +7,7 @@ import { getServerSpec, NormalizedServerSpec } from "./api/getServerSpec";
 import { getServerSummary } from "./api/getServerSummary";
 import { pickServer } from "./api/pickServer";
 import { AUTHENTICATION_PROVIDER, ServerManagerAuthenticationProvider } from "./authenticationProvider";
+import { forgetDeclinedHosts } from "./credentialHosts";
 import { initLogger } from "./logger";
 import { logout, serverSessions } from "./makeRESTRequest";
 import { registerOAuth2UriHandler } from "./oauth2Flow";
@@ -151,7 +152,7 @@ export function commonActivate(context: vscode.ExtensionContext, view: ServerMan
 		registerOAuth2UriHandler(),
 		context.secrets.onDidChange(({ key }) => {
 			const prefix = ServerManagerAuthenticationProvider.secretKeyPrefix;
-			if (key.startsWith(prefix) && !key.endsWith(":oauth2")) {
+			if (key.startsWith(prefix) && !/:(oauth2|hosts)$/.test(key)) {
 				_onDidChangePassword.fire(key.slice(prefix.length).split("/")[0]);
 			}
 		}),
@@ -412,6 +413,7 @@ export function commonActivate(context: vscode.ExtensionContext, view: ServerMan
 		// Listen for relevant configuration changes
 		vscode.workspace.onDidChangeConfiguration((e) => {
 			if (e.affectsConfiguration("intersystems.servers") || e.affectsConfiguration("objectscript.conn")) {
+				forgetDeclinedHosts();
 				view.refreshTree();
 			}
 		}),
