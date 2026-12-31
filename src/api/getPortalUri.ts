@@ -1,6 +1,7 @@
 import { IServerSpec } from "@intersystems-community/intersystems-servermanager";
 import * as vscode from "vscode";
 import { Uri } from "vscode";
+import { urlHost } from "../atelier";
 import { extensionId } from "../commonActivate";
 
 export async function getPortalUri(
@@ -19,6 +20,6 @@ export async function getPortalUri(
 		const webServer = spec.webServer;
 		const queryString = `$NAMESPACE=${encodeURIComponent(namespace)}`;
 
-		return vscode.Uri.parse(`${webServer.scheme}://${webServer.host}:${webServer.port}${webServer.pathPrefix}${page}?${queryString}`, true);
+		return vscode.Uri.parse(`${webServer.scheme}://${urlHost(webServer.host)}:${webServer.port}${webServer.pathPrefix}${page}?${queryString}`, true);
 	}
 }

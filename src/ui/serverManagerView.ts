@@ -22,6 +22,8 @@ let recentsArray: string[] = [];
 
 let treeView: vscode.TreeView<SMTreeItem>;
 
+const dockerSummaries = new WeakSet<IServerName>();
+
 export class ServerManagerView {
 
 	private _globalState: vscode.Memento;
@@ -333,6 +335,7 @@ async function currentServers(element: SMTreeItem, params?: ServerParams): Promi
 	dockerLocalPorts.forEach((name, port) => {
 		if (!children.has(name)) {
 			const serverSummary: IServerName = { name, description: `Docker service bound to local port ${port} for folder '${name}'`, detail: `http://localhost:${port}/` };
+			dockerSummaries.add(serverSummary);
 			children.set(
 				name,
 				new ServerTreeItem({ parent: element, label: `docker:${port}`, id: name }, serverSummary),
@@ -343,13 +346,23 @@ async function currentServers(element: SMTreeItem, params?: ServerParams): Promi
 	return Array.from(children.values()).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
 }
 
+/** A tree item for `name` as defined by the workspace or user settings, else by the first folder which defines it. */
+function namedServerItem(element: SMTreeItem, name: string): ServerTreeItem | undefined {
+	const serverSummary = getServerSummary(name)
+		?? vscode.workspace.workspaceFolders?.map((folder) => getServerSummary(name, folder)).find((summary) => summary);
+	if (serverSummary) {
+		const folder = serverSummary.scope as vscode.WorkspaceFolder | undefined;
+		return new ServerTreeItem({ parent: element, label: folder ? `${name} (${folder.name})` : name, id: name }, serverSummary);
+	}
+}
+
 function favoriteServers(element: SMTreeItem, params?: ServerParams): ServerTreeItem[] {
 	const children: ServerTreeItem[] = [];
 
 	favoritesMap.forEach((_, name) => {
-		const serverSummary = getServerSummary(name);
-		if (serverSummary) {
-			children.push(new ServerTreeItem({ parent: element, label: name, id: name }, serverSummary));
+		const item = namedServerItem(element, name);
+		if (item) {
+			children.push(item);
 		}
 	});
 
@@ -360,9 +373,9 @@ function recentServers(element: SMTreeItem, params?: ServerParams): ServerTreeIt
 	const children: ServerTreeItem[] = [];
 
 	recentsArray.map((name) => {
-		const serverSummary = getServerSummary(name);
-		if (serverSummary) {
-			children.push(new ServerTreeItem({ parent: element, label: name, id: name }, serverSummary));
+		const item = namedServerItem(element, name);
+		if (item) {
+			children.push(item);
 		}
 	});
 
@@ -385,9 +398,11 @@ export class ServerTreeItem extends SMTreeItem {
 			.trim();
 		// Wrap detail (a uri string) as a null link to prevent it from being linkified
 		const wrappedDetail = `[${serverSummary.detail}]()`;
+		// Keeps ids unique when folders share a server name. The number of ":"-separated parts must not change.
+		const folderIndex = (serverSummary.scope as vscode.WorkspaceFolder | undefined)?.index;
 		super({
 			getChildren: serverFeatures,
-			id: parentFolderId + ":" + serverSummary.name,
+			id: `${parentFolderId}${folderIndex === undefined ? "" : `/${folderIndex}`}:${serverSummary.name}`,
 			label: element.label ? element.label : serverSummary.name,
 			params: { serverSummary },
 			parent: element.parent,
@@ -442,7 +457,7 @@ async function serverFeatures(element: ServerTreeItem, params?: ServerParams): P
 async function specFromServerSummary(serverSummary: IServerName): Promise<NormalizedServerSpec | undefined> {
 	const { name, description, detail, scope } = serverSummary;
 	const spec = await getServerSpec(name, scope);
-	const dockerDetail = detail.match(/^http:\/\/localhost:(\d+)\/$/);
+	const dockerDetail = dockerSummaries.has(serverSummary) && detail.match(/^http:\/\/localhost:(\d+)\/$/);
 	if (dockerDetail) {
 		if (spec === undefined) {
 			return { name, description, webServer: { scheme: "http", host: "127.0.0.1", port: parseInt(dockerDetail[1], 10), pathPrefix: "" }, auth: new BasicAuthorization() };
@@ -610,8 +625,8 @@ export class ProjectsTreeItem extends FeatureTreeItem {
  * @param params { serverName }
  * @returns projects in a server namespace.
  */
-async function namespaceProjects(element: ProjectsTreeItem, params?: ServerParams): Promise<ProjectTreeItem[] | undefined> {
-	const children: ProjectTreeItem[] = [];
+async function namespaceProjects(element: ProjectsTreeItem, params?: ServerParams): Promise<SMTreeItem[] | undefined> {
+	const children: SMTreeItem[] = [];
 
 	if (params?.serverName && params.ns) {
 		const name: string = params.serverName;
@@ -620,12 +635,15 @@ async function namespaceProjects(element: ProjectsTreeItem, params?: ServerParam
 			return undefined;
 		}
 
+		const addError = (error: string) => {
+			children.push(new OfflineTreeItem({ parent: element, label: name, id: name }, serverSpec.auth.username || "UnknownUser", error));
+		};
 		const response = await makeRESTRequest(
 			"POST",
 			serverSpec,
 			{ apiVersion: 1, namespace: params.ns, path: "/action/query" },
 			{ query: "SELECT Name, Description FROM %Studio.Project", parameters: [] },
-		);
+		).catch(addError);
 		if (response?.status === 200) {
 			if (response.data.result.content === undefined) {
 				let message;
@@ -641,6 +659,8 @@ async function namespaceProjects(element: ProjectsTreeItem, params?: ServerParam
 			response.data.result.content.map((project: { Name: string; Description: string }) => {
 				children.push(new ProjectTreeItem({ parent: element, label: name, id: name }, project.Name, project.Description, params.serverApiVersion!));
 			});
+		} else if (response) {
+			addError(`${response.status} ${response.statusText}`);
 		}
 	}
 
@@ -699,8 +719,8 @@ export class WebAppsTreeItem extends FeatureTreeItem {
  * @param params { serverName }
  * @returns web applications in a server namespace.
  */
-async function namespaceWebApps(element: ProjectsTreeItem, params?: ServerParams & { serverApiVersion: number }): Promise<WebAppTreeItem[] | undefined> {
-	const children: ProjectTreeItem[] = [];
+async function namespaceWebApps(element: ProjectsTreeItem, params?: ServerParams & { serverApiVersion: number }): Promise<SMTreeItem[] | undefined> {
+	const children: SMTreeItem[] = [];
 
 	if (params?.serverName && params.ns) {
 		const name: string = params.serverName;
@@ -709,11 +729,14 @@ async function namespaceWebApps(element: ProjectsTreeItem, params?: ServerParams
 			return undefined;
 		}
 
+		const addError = (error: string) => {
+			children.push(new OfflineTreeItem({ parent: element, label: name, id: name }, serverSpec.auth.username || "UnknownUser", error));
+		};
 		const response = await makeRESTRequest(
 			"GET",
 			serverSpec,
 			{ apiVersion: 1, namespace: "%SYS", path: `/cspapps/${params.ns}?detail=1` },
-		);
+		).catch(addError);
 		if (response?.status === 200) {
 			if (response.data.result.content === undefined) {
 				vscode.window.showErrorMessage(response.data.status.summary);
@@ -722,6 +745,8 @@ async function namespaceWebApps(element: ProjectsTreeItem, params?: ServerParams
 			response.data.result.content.map((webapp: { name: string, default: boolean }) => {
 				children.push(new WebAppTreeItem({ parent: element, label: name, id: name }, webapp.name, webapp.default, params.serverApiVersion));
 			});
+		} else if (response) {
+			addError(`${response.status} ${response.statusText}`);
 		}
 	}
 

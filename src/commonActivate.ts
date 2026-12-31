@@ -7,8 +7,10 @@ import { getServerSpec, NormalizedServerSpec } from "./api/getServerSpec";
 import { getServerSummary } from "./api/getServerSummary";
 import { pickServer } from "./api/pickServer";
 import { AUTHENTICATION_PROVIDER, ServerManagerAuthenticationProvider } from "./authenticationProvider";
+import { forgetDeclinedHosts } from "./credentialHosts";
 import { initLogger } from "./logger";
 import { logout, serverSessions } from "./makeRESTRequest";
+import { registerOAuth2UriHandler } from "./oauth2Flow";
 import { NamespaceTreeItem, ProjectTreeItem, ServerManagerView, ServerTreeItem, SMTreeItem, WebAppTreeItem } from "./ui/serverManagerView";
 
 export const extensionId = "intersystems-community.servermanager";
@@ -113,8 +115,9 @@ export function commonActivate(context: vscode.ExtensionContext, view: ServerMan
 						return;
 					}
 
-					const params = [csp ? "csp" : "", project ? `project=${project}` : ""].filter((e) => e != "").join("&");
-					const uri = vscode.Uri.parse(`isfs${readonly ? "-readonly" : ""}://${serverName}:${namespace}${csp && webApp ? webApp : "/"}${params ? `?${params}` : ""}`);
+					const params = [csp ? "csp" : "", project ? `project=${project.replace(/[%&#+]/g, encodeURIComponent)}` : ""].filter((e) => e != "").join("&");
+					// Set the query separately, because parse() would decode it
+					const uri = vscode.Uri.parse(`isfs${readonly ? "-readonly" : ""}://${serverName}:${namespace}${csp && webApp ? webApp : "/"}`).with({ query: params });
 					if ((vscode.workspace.workspaceFolders || []).filter((workspaceFolder) => workspaceFolder.uri.toString() === uri.toString()).length === 0) {
 						const label = `${project ? `${project} - ${serverName}:${namespace}` : !csp ? `${serverName}:${namespace}` : ["", "/"].includes(uri.path) ? `${serverName}:${namespace} web files` : `${serverName} (${uri.path})`}${readonly && project == undefined ? " (read-only)" : ""}`;
 						const added = vscode.workspace.updateWorkspaceFolders(
@@ -146,6 +149,13 @@ export function commonActivate(context: vscode.ExtensionContext, view: ServerMan
 			authProvider,
 			{ supportsMultipleAccounts: true },
 		),
+		registerOAuth2UriHandler(),
+		context.secrets.onDidChange(({ key }) => {
+			const prefix = ServerManagerAuthenticationProvider.secretKeyPrefix;
+			if (key.startsWith(prefix) && !/:(oauth2|hosts)$/.test(key)) {
+				_onDidChangePassword.fire(key.slice(prefix.length).split("/")[0]);
+			}
+		}),
 		// Ensure cookies do not survive an account sign-out
 		vscode.authentication.onDidChangeSessions((e) => {
 			if (e.provider.id === AUTHENTICATION_PROVIDER) {
@@ -162,7 +172,7 @@ export function commonActivate(context: vscode.ExtensionContext, view: ServerMan
 
 					// If not, try to log out on the server, then remove our record of its cookies
 					if (!session) {
-						await logout(serverSession.serverName);
+						await logout(serverSession);
 						serverSession.cookies = [];
 					}
 				});
@@ -355,6 +365,8 @@ export function commonActivate(context: vscode.ExtensionContext, view: ServerMan
 				view.refreshTree(treeItem.parent);
 			} else if (depth === 4) {
 				view.refreshTree(treeItem.parent?.parent);
+			} else if (depth === 6) {
+				view.refreshTree(treeItem.parent); // Projects or Web Applications
 			}
 		}),
 		vscode.commands.registerCommand(`${extensionId}.editNamespace`,
@@ -401,6 +413,7 @@ export function commonActivate(context: vscode.ExtensionContext, view: ServerMan
 		// Listen for relevant configuration changes
 		vscode.workspace.onDidChangeConfiguration((e) => {
 			if (e.affectsConfiguration("intersystems.servers") || e.affectsConfiguration("objectscript.conn")) {
+				forgetDeclinedHosts();
 				view.refreshTree();
 			}
 		}),

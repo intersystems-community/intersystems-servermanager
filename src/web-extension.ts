@@ -17,7 +17,7 @@ export async function deactivate() {
 
 	const promises: Array<Promise<void>> = [];
 	for (const serverSession of serverSessions) {
-		promises.push(logout(serverSession[1].serverName));
+		promises.push(logout(serverSession[1]));
 	}
 	await Promise.allSettled(promises);
 }

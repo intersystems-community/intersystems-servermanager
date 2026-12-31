@@ -27,10 +27,10 @@ function isFirstTime(scope: vscode.ConfigurationScope | undefined, { name, webSe
 async function allowsUnknownUser(webServer: NormalizedServerSpec["webServer"]): Promise<boolean> {
 	try {
 		const { url, httpsAgent } = atelierTarget(webServer);
-		const response = await axios.get(encodeURI(url), { httpsAgent, validateStatus: () => true });
+		const response = await axios.get(url, { httpsAgent, validateStatus: () => true });
 		const cookies: string[] = response.headers["set-cookie"] ?? [];
 		if (cookies.length > 0) {
-			axios.head(encodeURI(`${url}?CacheLogout=end`), { httpsAgent, validateStatus: () => true, headers: { Cookie: cookies.join("; ") } })
+			axios.head(`${url}?CacheLogout=end`, { httpsAgent, validateStatus: () => true, headers: { Cookie: cookies.join("; ") } })
 				.catch((error) => logger?.warn(`Probed ${url} for unauthenticated access (to record username 'UnknownUser') but failed to end the server session it opened: ${error}`));
 		}
 		// Require a genuine Atelier server-info document, so a proxy or login page answering 200 is not mistaken for access
@@ -115,6 +115,9 @@ export async function getServerSpec(
 			auth: auth ?? new BasicAuthorization(username, password),
 			description: `Server for workspace folder "${name}"`,
 		};
+	} else if (!setting.webServer) {
+		logger?.warn(`Ignoring server '${name}', which has no 'webServer' property`);
+		return undefined;
 	} else {
 		// Found a setting
 		const { username, password, oauth2, webServer, ...kept } = setting;
@@ -127,7 +130,7 @@ export async function getServerSpec(
 		};
 		if (spec.superServer) {
 			// Fall back to default if appropriate
-			spec.superServer.host = spec.superServer.host || spec.webServer.host;
+			spec.superServer = { ...spec.superServer, host: spec.superServer.host || spec.webServer.host };
 		}
 		const auth = oauth2
 			? new OAuth2Authorization(oauth2)
