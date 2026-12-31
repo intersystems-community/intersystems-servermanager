@@ -250,6 +250,22 @@ export class ServerManagerAuthenticationProvider implements AuthenticationProvid
 	}
 
 	private async promptUserName(serverName: string): Promise<string> {
+		// Offer the accounts already signed in on this server
+		const accounts = this._sessions
+			.filter((s) => s.serverName === serverName && s.userName !== "*OAuth2*")
+			.map((s) => ({ label: s.userName, other: false }));
+		if (accounts.length) {
+			const picked = await window.showQuickPick([...accounts, { label: "Other user...", other: true }], {
+				ignoreFocusOut: true,
+				title: `${AUTHENTICATION_PROVIDER_LABEL}: Account on InterSystems server '${serverName}'`,
+			});
+			if (!picked) {
+				throw new Error(`${AUTHENTICATION_PROVIDER_LABEL}: Username is required.`);
+			}
+			if (!picked.other) {
+				return picked.label;
+			}
+		}
 		// Prompt for the username.
 		const enteredUserName = await window.showInputBox({
 			ignoreFocusOut: true,
