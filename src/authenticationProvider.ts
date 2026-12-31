@@ -64,10 +64,13 @@ export class ServerManagerAuthenticationProvider implements AuthenticationProvid
 		};
 	}
 
+	// Session id to the access token that last passed validation
+	public static readonly checkedTokens = new Map<string, string>();
+
+	private _initialization: Promise<void> | undefined;
 	private _initializedDisposable: Disposable | undefined;
 
 	private _sessions: ServerManagerAuthenticationSession[] = [];
-	private _checkedSessions: ServerManagerAuthenticationSession[] = [];
 
 	// Guards against concurrent refreshes of the same session, which would
 	// invalidate each other when the provider rotates refresh tokens.
@@ -104,9 +107,9 @@ export class ServerManagerAuthenticationProvider implements AuthenticationProvid
 		}
 
 		if (sessions.length === 1) {
-			if (!(await this._isStillValid(sessions[0]))) {
-				sessions = [];
-			}
+			const { id } = sessions[0];
+			// Validation may have replaced the session with a refreshed one
+			sessions = await this._isStillValid(sessions[0]) ? this._sessions.filter((s) => s.id === id) : [];
 		}
 		return sessions || [];
 	}
@@ -153,7 +156,7 @@ export class ServerManagerAuthenticationProvider implements AuthenticationProvid
 		if (auth.resolved()) {
 			return this._finalizeSession(serverName, auth);
 		} else {
-			throw new Error("Internal error: Authorization should already be resolved");
+			throw new Error(`${AUTHENTICATION_PROVIDER_LABEL}: Sign-in was cancelled or failed.`);
 		}
 	}
 
@@ -240,16 +243,8 @@ export class ServerManagerAuthenticationProvider implements AuthenticationProvid
 
 	private async findExistingSession(sessionId: string): Promise<AuthenticationSession | undefined> {
 		const existingSession = this._sessions.find((s) => s.id === sessionId);
-		if (existingSession) {
-			if (this._checkedSessions.find((s) => s.id === sessionId)) {
-				return existingSession;
-			}
-
-			// Check if the session is still valid
-			if (await this._isStillValid(existingSession)) {
-				this._checkedSessions.push(existingSession);
-				return existingSession;
-			}
+		if (existingSession && await this._isStillValid(existingSession)) {
+			return this._sessions.find((s) => s.id === sessionId);
 		}
 	}
 
@@ -328,23 +323,30 @@ export class ServerManagerAuthenticationProvider implements AuthenticationProvid
 	}
 
 	private async _isStillValid(session: ServerManagerAuthenticationSession): Promise<boolean> {
-		if (this._checkedSessions.find((s) => s.id === session.id)) {
+		// Only OAuth2 sessions have an expiry
+		const expired = await this._isAccessTokenExpired(session.id);
+		if (!expired && ServerManagerAuthenticationProvider.checkedTokens.get(session.id) === session.accessToken) {
 			return true;
 		}
 		const serverSpec = await getServerSpec(session.serverName);
 		if (serverSpec) {
 			const isOAuth2 = serverSpec.auth instanceof OAuth2Authorization;
 			// Proactively renew an expired OAuth2 access token so we don't send a request we know will fail
-			if (isOAuth2 && await this._isAccessTokenExpired(session.id)) {
+			if (isOAuth2 && expired) {
 				logger?.debug(`OAuth2 [${session.id}]: access token expired, refreshing proactively`);
-				session = await this._tryRefresh(session, serverSpec) ?? session;
+				session = await this._tryRefresh(session, serverSpec).catch(() => undefined) ?? session;
 			}
 			serverSpec.auth.resolve({ accessToken: session.accessToken, username: session.userName });
 			const response = await makeRESTRequest("HEAD", serverSpec).catch(() => undefined);
 			if (response?.status == 401) {
 				// Before giving up and forcing an interactive login, try to renew via refresh token
 				if (isOAuth2) { logger?.debug(`OAuth2 [${session.id}]: got 401, attempting refresh`); }
-				const refreshed = isOAuth2 ? await this._tryRefresh(session, serverSpec) : undefined;
+				let refreshed: ServerManagerAuthenticationSession | undefined;
+				try {
+					refreshed = isOAuth2 ? await this._tryRefresh(session, serverSpec) : undefined;
+				} catch {
+					return true; // Keep the refresh token and try again later
+				}
 				if (!refreshed) {
 					if (isOAuth2) { logger?.warn(`OAuth2 [${session.id}]: refresh unavailable, signing out (re-login required)`); }
 					await this._removeSession(session.id, true);
@@ -352,10 +354,13 @@ export class ServerManagerAuthenticationProvider implements AuthenticationProvid
 				}
 				session = refreshed;
 			}
+			if (!response) {
+				return true; // Unreachable, so check again next time
+			}
 			// Immediately log out the session created by credentials test
-			await logout(session.serverName);
+			await logout({ serverName: serverSpec.name, webServer: serverSpec.webServer });
 		}
-		this._checkedSessions.push(session);
+		ServerManagerAuthenticationProvider.checkedTokens.set(session.id, session.accessToken);
 		return true;
 	}
 
@@ -442,6 +447,9 @@ export class ServerManagerAuthenticationProvider implements AuthenticationProvid
 	private async _removeSession(sessionId: string, alwaysDeletePassword = false): Promise<void> {
 		const index = this._sessions.findIndex((item) => item.id === sessionId);
 		const session = this._sessions[index];
+		if (!session) {
+			return;
+		}
 
 		const credentialKey = ServerManagerAuthenticationProvider.credentialKey(sessionId);
 		const isOAuth2 = await this._isOAuth2Session(sessionId, session);
@@ -471,54 +479,58 @@ export class ServerManagerAuthenticationProvider implements AuthenticationProvid
 		}
 		// Always clear the private refresh token when the session goes away
 		await this.secretStorage.delete(ServerManagerAuthenticationProvider.oauth2SecretKey(sessionId));
-		if (index > -1) {
-			// Remove session here so we don't store it
-			this._sessions.splice(index, 1);
-		}
+		// Remove session here so we don't store it. Its index may have changed during the awaits above.
+		this._sessions = this._sessions.filter((s) => s.id !== sessionId);
 		await this._storeStrippedSessions();
 		this._onDidChangeSessions.fire({ added: [], removed: [session], changed: [] });
 	}
 
-	private async _ensureInitialized(): Promise<void> {
-		if (this._initializedDisposable === undefined) {
+	private _ensureInitialized(): Promise<void> {
+		return this._initialization ??= this._initialize().catch((error) => {
+			this._initialization = undefined;
+			throw error;
+		});
+	}
 
-			// Get the previously-persisted array of sessions that were stripped of their accessTokens (aka passwords)
-			await this._reloadSessions();
+	private async _initialize(): Promise<void> {
+		// Get the previously-persisted array of sessions that were stripped of their accessTokens (aka passwords)
+		await this._reloadSessions();
 
-			this._initializedDisposable = Disposable.from(
-				// This onDidChange event happens when the secret storage changes in _any window_ since
-				// secrets are shared across all open windows.
-				this.secretStorage.onDidChange(async (e) => {
-					for (const session of this._sessions) {
-						const credentialKey = ServerManagerAuthenticationProvider.credentialKey(session.id);
-						if (credentialKey === e.key) {
-							const password = await this.secretStorage.get(credentialKey);
+		this._initializedDisposable = Disposable.from(
+			// This onDidChange event happens when the secret storage changes in _any window_ since
+			// secrets are shared across all open windows.
+			this.secretStorage.onDidChange(async (e) => {
+				for (const session of this._sessions) {
+					const credentialKey = ServerManagerAuthenticationProvider.credentialKey(session.id);
+					if (credentialKey === e.key) {
+						const password = await this.secretStorage.get(credentialKey);
 
-							// Only look up the session in _sessions after the await for password has completed,
-							// in case _sessions has been changed elsewhere in the meantime
-							const index = this._sessions.findIndex((sess) => sess.id === session.id);
-							if (index > -1) {
-								if (!password) {
-									this._sessions.splice(index, 1);
-								} else {
-									this._sessions[index] = new ServerManagerAuthenticationSession(
-										session.serverName,
-										session.userName,
-										password,
-									);
-								}
+						// Only look up the session in _sessions after the await for password has completed,
+						// in case _sessions has been changed elsewhere in the meantime
+						const index = this._sessions.findIndex((sess) => sess.id === session.id);
+						if (index > -1) {
+							if (!password) {
+								const removed = this._sessions.splice(index, 1);
+								this._onDidChangeSessions.fire({ added: [], removed, changed: [] });
+							} else if (password !== this._sessions[index].accessToken) {
+								this._sessions[index] = new ServerManagerAuthenticationSession(
+									session.serverName,
+									session.userName,
+									password,
+								);
+								this._onDidChangeSessions.fire({ added: [], removed: [], changed: [this._sessions[index]] });
 							}
 						}
 					}
-				}),
-				// This fires when the user initiates a "silent" auth flow via the Accounts menu.
-				authentication.onDidChangeSessions(async (e) => {
-					if (e.provider.id === ServerManagerAuthenticationProvider.id) {
-						// TODO what, of anything?
-					}
-				}),
-			);
-		}
+				}
+			}),
+			// This fires when the user initiates a "silent" auth flow via the Accounts menu.
+			authentication.onDidChangeSessions(async (e) => {
+				if (e.provider.id === ServerManagerAuthenticationProvider.id) {
+					// TODO what, of anything?
+				}
+			}),
+		);
 	}
 
 	private async _reloadSessions() {

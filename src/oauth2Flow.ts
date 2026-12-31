@@ -15,8 +15,21 @@ export interface IOAuth2TokenSet {
 	expiresAt?: number;
 }
 
+/** Callback handlers of pending logins, by `state` */
+const pendingLogins = new Map<string, (query: URLSearchParams) => void>();
+
+/** An extension can only register one URI handler, so all logins share it. */
+export function registerOAuth2UriHandler(): vscode.Disposable {
+	return vscode.window.registerUriHandler({
+		handleUri(uri: vscode.Uri): void {
+			const query = new URLSearchParams(uri.query);
+			pendingLogins.get(query.get("state") ?? "")?.(query);
+		},
+	});
+}
+
 async function discoverEndpoints(label: string, authority: string): Promise<{ authorizationEndpoint: string; tokenEndpoint: string } | undefined> {
-	const discoveryUrl = `${authority}/.well-known/openid-configuration`;
+	const discoveryUrl = `${authority.replace(/\/+$/, "")}/.well-known/openid-configuration`;
 	try {
 		const discovery = await axios.get(discoveryUrl);
 		return {
@@ -70,36 +83,34 @@ export async function performOAuth2Login(label: string, config: IOAuth2Config): 
 	authUrl.searchParams.set("code_challenge", codeChallenge);
 	authUrl.searchParams.set("code_challenge_method", "S256");
 
-	const codePromise = new Promise<string | undefined>((resolve) => {
-		const disposable = vscode.window.registerUriHandler({
-			handleUri(uri: vscode.Uri): void {
-				const query = new URLSearchParams(uri.query);
-				const returnedState = query.get("state");
-				const code = query.get("code");
-				const error = query.get("error");
+	const codePromise = vscode.window.withProgress({
+		cancellable: true,
+		location: vscode.ProgressLocation.Notification,
+		title: "OAuth2: Waiting for sign-in in your browser...",
+	}, (_progress, cancellationToken) => new Promise<string | undefined>((resolve) => {
+		const finish = (code?: string): void => {
+			pendingLogins.delete(state);
+			clearTimeout(timeoutHandle);
+			resolve(code);
+		};
 
-				disposable.dispose();
-				clearTimeout(timeoutHandle);
-
-				if (error) {
-					vscode.window.showErrorMessage(`OAuth2 error: ${error} - ${query.get("error_description") || ""}`, { modal: true }, "Dismiss");
-					resolve(undefined);
-				} else if (returnedState !== state) {
-					vscode.window.showErrorMessage("OAuth2: State mismatch. Possible CSRF attack.", { modal: true }, "Dismiss");
-					resolve(undefined);
-				} else {
-					resolve(code || undefined);
-				}
-			},
+		pendingLogins.set(state, (query) => {
+			const error = query.get("error");
+			if (error) {
+				vscode.window.showErrorMessage(`OAuth2 error: ${error} - ${query.get("error_description") || ""}`, { modal: true }, "Dismiss");
+				finish();
+			} else {
+				finish(query.get("code") || undefined);
+			}
 		});
+		cancellationToken.onCancellationRequested(() => finish());
 
 		// Auto-cancel after 2 minutes
 		const timeoutHandle = setTimeout(() => {
-			disposable.dispose();
 			vscode.window.showWarningMessage("OAuth2: Login timed out. Please try again.", { modal: true }, "Dismiss");
-			resolve(undefined);
+			finish();
 		}, 120000);
-	});
+	}));
 
 	await vscode.env.openExternal(vscode.Uri.parse(authUrl.toString()));
 
@@ -132,11 +143,12 @@ export async function performOAuth2Login(label: string, config: IOAuth2Config): 
 /**
  * Renew an access token using a refresh token.
  * @returns The new token set (carrying the rotated or existing refresh token), or undefined if the refresh token is invalid/expired.
+ * @throws If the refresh could not be attempted, so the refresh token may still be good.
  */
 export async function refreshOAuth2Token(label: string, config: IOAuth2Config, refreshToken: string): Promise<IOAuth2TokenSet | undefined> {
 	logger?.info(`OAuth2 [${label}]: refreshing access token`);
 	const endpoints = await discoverEndpoints(label, config.authority);
-	if (!endpoints) { return undefined; }
+	if (!endpoints) { throw new Error("OAuth2 discovery failed"); }
 	try {
 		const tokenResponse = await axios.post(endpoints.tokenEndpoint, new URLSearchParams({
 			grant_type: "refresh_token",
@@ -150,9 +162,10 @@ export async function refreshOAuth2Token(label: string, config: IOAuth2Config, r
 		if (tokenSet && !tokenSet.refreshToken) { tokenSet.refreshToken = refreshToken; }
 		return tokenSet;
 	} catch (err: any) {
-		// Refresh token expired or revoked - caller falls back to interactive login
 		logger?.error(`OAuth2 [${label}]: refresh failed - ${err.response?.data?.error_description || err.message}`);
-		return undefined;
+		// Refresh token expired or revoked - caller falls back to interactive login
+		if (err.response?.data?.error === "invalid_grant") { return undefined; }
+		throw err;
 	}
 }
 

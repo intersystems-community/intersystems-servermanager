@@ -1,5 +1,6 @@
 import { IJSONServerSpec, IServerName } from "@intersystems-community/intersystems-servermanager";
 import * as vscode from "vscode";
+import { logger } from "../logger";
 import { serverDetail } from "./getServerSummary";
 
 export function getServerNames(scope?: vscode.ConfigurationScope, sorted?: boolean): IServerName[] {
@@ -11,7 +12,7 @@ export function getServerNames(scope?: vscode.ConfigurationScope, sorted?: boole
 
 		// If a valid default has been set, add it first
 		const myDefault: string = servers["/default"] || "";
-		if (myDefault.length > 0 && servers[myDefault]) {
+		if (myDefault.length > 0 && servers[myDefault]?.webServer) {
 			allNames.push({
 				description: `${servers[myDefault].description || ""} (default)`.trim(),
 				detail: serverDetail(servers[myDefault]),
@@ -23,6 +24,10 @@ export function getServerNames(scope?: vscode.ConfigurationScope, sorted?: boole
 		// Process the rest
 		for (const key in servers) {
 			if (!key.startsWith("/") && key !== myDefault) {
+				if (!servers[key]?.webServer) {
+					logger?.warn(`Ignoring server '${key}', which has no 'webServer' property`);
+					continue;
+				}
 				names.push({
 					description: servers[key].description || "",
 					detail: serverDetail(servers[key]),

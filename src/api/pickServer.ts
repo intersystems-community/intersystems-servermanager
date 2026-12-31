@@ -38,15 +38,8 @@ export async function pickServer(
 		async function addAndResolve() {
 			resolveOnHide = false;
 			// Add a new server
-			await addServer(scope)
-				.then((value) => {
-					if (value) {
-						// Resolve the pickServer quickpick promise and tidy it up
-						resolve(value);
-						quickPick.hide();
-						quickPick.dispose();
-					}
-				});
+			await addServer(scope).then(resolve, reject);
+			quickPick.dispose();
 		}
 
 		quickPick.onDidChangeSelection((items) => {

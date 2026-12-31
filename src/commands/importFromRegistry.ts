@@ -8,7 +8,7 @@ const regQueryCache = new Map<string, { data?: string | null }>();
 
 export async function importFromRegistry(secretStorage: vscode.SecretStorage, scope?: vscode.ConfigurationScope) {
 	const config = vscode.workspace.getConfiguration("intersystems", scope);
-	const serverDefinitions: ServerDefinitions = config.get("servers") ?? {};
+	const serverDefinitions: ServerDefinitions = {};
 
 	const newServerNames = new Array<string>();
 	const serversMissingUsernames = new Array<string>();
@@ -41,7 +41,7 @@ export async function importFromRegistry(secretStorage: vscode.SecretStorage, sc
 		}
 
 		if (overwriteCount > 0) {
-			if (await vscode.window.showWarningMessage(`${overwriteCount} existing definition${overwriteCount > 1 ? "s" : ""} will be overwritten. Continue?`, { modal: true }, "Yes") !== "Yes") {
+			if (await vscode.window.showWarningMessage(`${overwriteCount} existing definition${overwriteCount > 1 ? "s" : ""} will be skipped. Continue?`, { modal: true }, "Yes") !== "Yes") {
 				vscode.window.showInformationMessage("Cancelled server import.");
 				return;
 			}
@@ -80,7 +80,7 @@ async function loadRegistryData(
 	for (const fullPath of fullPaths) {
 		const hive = fullPath.split("\\")[0];
 		preloadRegistryCache(cmd, fullPath);
-		const regData = cmd.runSync("reg query " + fullPath);
+		const regData = cmd.runFileSync("reg", ["query", fullPath]);
 		if (regData.data === null) {
 			// e.g., because the key in question isn't there
 			continue;
@@ -107,13 +107,15 @@ async function loadRegistryData(
 			const getProperty = (property: string) => getStringRegKey(cmd, hive, path, property);
 
 			if (!config.has("servers." + name)) {
+				// The first hive to define a server wins
+				if (newServerNames.includes(name)) {
+					return;
+				}
 				// Ignore incomplete definition
 				if (!getProperty("Address")) {
 					return;
 				}
-				if (!newServerNames.includes(name)) {
-					newServerNames.push(name);
-				}
+				newServerNames.push(name);
 				const username = getStringRegKey(cmd,
 					"HKEY_CURRENT_USER",
 					// NOTE: this doesn't ever use WOW6432Node!
@@ -133,7 +135,7 @@ async function loadRegistryData(
 					webServer: {
 						host: getProperty("WebServerAddress") || getProperty("Address"),
 						pathPrefix: instanceName ? "/" + instanceName : undefined,
-						port: parseInt(getProperty("WebServerPort") || "", 10),
+						port: parseInt(getProperty("WebServerPort") || "", 10) || undefined,
 						scheme: usesHttps ? "https" : "http",
 					},
 				};
@@ -208,7 +210,7 @@ async function promptForUsernames(serverDefinitions: ServerDefinitions, serversM
 export interface ServerDefinition {
 	username?: string;
 	description?: string;
-	webServer?: { scheme: string; host?: string; port: number; pathPrefix?: string };
+	webServer?: { scheme: string; host?: string; port?: number; pathPrefix?: string };
 }
 
 export type ServerDefinitions = Record<string, ServerDefinition>;
@@ -273,7 +275,7 @@ async function promptForPasswords(secretStorage: vscode.SecretStorage, serverDef
 }
 
 function preloadRegistryCache(cmd: any, fullPath: string) {
-	const regData: { data: string | null } = cmd.runSync("reg query " + fullPath + " /s");
+	const regData: { data: string | null } = cmd.runFileSync("reg", ["query", fullPath, "/s"]);
 	if (!regData.data) {
 		return;
 	}
@@ -288,7 +290,7 @@ function preloadRegistryCache(cmd: any, fullPath: string) {
 
 function getStringRegKey(cmd: any, hive: string, path: string, key: string): string | undefined {
 	const queryPath = hive + "\\" + path;
-	const regData: { data?: string | null } = regQueryCache.get(queryPath) || cmd.runSync("reg query " + queryPath);
+	const regData: { data?: string | null } = regQueryCache.get(queryPath) || cmd.runFileSync("reg", ["query", queryPath]);
 	if (!regData.data) {
 		return undefined;
 	}

@@ -1,17 +1,17 @@
 // Derived from
 //  https://github.com/intersystems/language-server/blob/bdeea88d1900a3aff35d5ac373436899f3904a7e/server/src/server.ts
 
-import { IServerSpec } from "@intersystems-community/intersystems-servermanager";
 import axios, { AxiosRequestConfig, AxiosResponse } from "axios";
 import * as vscode from "vscode";
-import { getServerSpec, NormalizedServerSpec } from "./api/getServerSpec";
+import { NormalizedServerSpec } from "./api/getServerSpec";
 import { atelierTarget } from "./atelier";
-import { AUTHENTICATION_PROVIDER } from "./authenticationProvider";
+import { AUTHENTICATION_PROVIDER, ServerManagerAuthenticationProvider } from "./authenticationProvider";
 import { getAccountFromParts } from "./commonActivate";
 
 export interface IServerSession {
 	serverName: string;
 	username: string;
+	webServer: NormalizedServerSpec["webServer"];
 	cookies: string[];
 }
 
@@ -24,9 +24,10 @@ export interface IAtelierRESTEndpoint {
 }
 
 function updateCookies(oldCookies: string[], newCookies: string[]): string[] {
-	newCookies.forEach((cookie) => {
+	newCookies.forEach((header) => {
+		const [cookie] = header.split(";"); // Drop attributes such as Path and HttpOnly
 		const [cookieName] = cookie.split("=");
-		const index = oldCookies.findIndex((el) => el.startsWith(cookieName));
+		const index = oldCookies.findIndex((el) => el.startsWith(`${cookieName}=`));
 		if (index >= 0) {
 			oldCookies[index] = cookie;
 		} else {
@@ -36,8 +37,9 @@ function updateCookies(oldCookies: string[], newCookies: string[]): string[] {
 	return oldCookies;
 }
 
-function getCookies(server: IServerSpec): string[] {
-	return serverSessions.get(server.name)?.cookies ?? [];
+// Include the address, since a name can refer to different servers in different scopes
+function sessionKey(name: string, { scheme, host, port, pathPrefix }: NormalizedServerSpec["webServer"]): string {
+	return `${name}@${scheme}://${host}:${port}${pathPrefix}`;
 }
 
 /**
@@ -56,7 +58,8 @@ export async function makeRESTRequest(
 ): Promise<AxiosResponse> {
 
 	// Get the cookies
-	let cookies: string[] = getCookies(server);
+	const key = sessionKey(server.name, server.webServer);
+	let cookies: string[] = serverSessions.get(key)?.cookies ?? [];
 
 	// Build the URL
 	const { url, httpsAgent } = atelierTarget(server.webServer);
@@ -101,15 +104,18 @@ export async function makeRESTRequest(
 				}
 			}
 			respdata = await axios.request(request);
+			if (respdata.status === 401) {
+				ServerManagerAuthenticationProvider.checkedTokens.delete(ServerManagerAuthenticationProvider.sessionId(server.name, server.auth.username));
+			}
 		}
 		cookies = updateCookies(cookies, respdata.headers["set-cookie"] || []);
-		// Only store the session for a serverName the first time because subsequent requests
+		// Only store the session for a server the first time because subsequent requests
 		// to a server with no username defined must not lose initially-recorded username
-		const session = serverSessions.get(server.name);
+		const session = serverSessions.get(key);
 		if (!session) {
-			serverSessions.set(server.name, { serverName: server.name, username: server.auth.username, cookies });
+			serverSessions.set(key, { serverName: server.name, username: server.auth.username, webServer: server.webServer, cookies });
 		} else {
-			serverSessions.set(server.name, { ...session, cookies });
+			serverSessions.set(key, { ...session, cookies });
 		}
 		return respdata;
 	} catch (error) {
@@ -121,20 +127,14 @@ export async function makeRESTRequest(
 /**
  * Attempt to log out of our session on an InterSystems server.
  *
- * @param serverName The name of the server to send the request to.
+ * @param server The name and address of the server to send the request to.
  */
-export async function logout(serverName: string) {
-
-	const server = await getServerSpec(serverName, undefined);
-
-	if (!server) {
-		return;
-	}
+export async function logout({ serverName, webServer }: Pick<IServerSession, "serverName" | "webServer">) {
 
 	// Get the cookies
-	const cookies: string[] = getCookies(server);
+	const cookies: string[] = serverSessions.get(sessionKey(serverName, webServer))?.cookies ?? [];
 
-	const { url, httpsAgent } = atelierTarget(server.webServer);
+	const { url, httpsAgent } = atelierTarget(webServer);
 	// Make the request but don't do anything with the response or any errors
 	try {
 		await axios.request(

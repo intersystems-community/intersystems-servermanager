@@ -115,6 +115,9 @@ export async function getServerSpec(
 			auth: auth ?? new BasicAuthorization(username, password),
 			description: `Server for workspace folder "${name}"`,
 		};
+	} else if (!setting.webServer) {
+		logger?.warn(`Ignoring server '${name}', which has no 'webServer' property`);
+		return undefined;
 	} else {
 		// Found a setting
 		const { username, password, oauth2, webServer, ...kept } = setting;
@@ -127,7 +130,7 @@ export async function getServerSpec(
 		};
 		if (spec.superServer) {
 			// Fall back to default if appropriate
-			spec.superServer.host = spec.superServer.host || spec.webServer.host;
+			spec.superServer = { ...spec.superServer, host: spec.superServer.host || spec.webServer.host };
 		}
 		const auth = oauth2
 			? new OAuth2Authorization(oauth2)
