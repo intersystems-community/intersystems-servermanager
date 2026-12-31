@@ -69,6 +69,9 @@ export class ServerManagerAuthenticationProvider implements AuthenticationProvid
 	// Session id to the access token that last passed validation
 	public static readonly checkedTokens = new Map<string, string>();
 
+	// Sessions using a password from settings, which need no approval
+	private _settingsSessions = new WeakSet<ServerManagerAuthenticationSession>();
+
 	private _initialization: Promise<void> | undefined;
 	private _initializedDisposable: Disposable | undefined;
 
@@ -109,8 +112,7 @@ export class ServerManagerAuthenticationProvider implements AuthenticationProvid
 		}
 
 		if (scopes.length || options.account) {
-			const approved = await Promise.all(sessions.map((session) => !session.accessToken
-				|| hostsApproved(this.secretStorage, ServerManagerAuthenticationProvider.credentialKey(session.id), session.serverName)));
+			const approved = await Promise.all(sessions.map((session) => this._isApproved(session)));
 			sessions = sessions.filter((_, index) => approved[index]);
 		}
 
@@ -137,6 +139,7 @@ export class ServerManagerAuthenticationProvider implements AuthenticationProvid
 			auth.clear() as void;
 		}
 		auth.resolve({ username: scopes[1] || spec?.auth.username || await this.promptUserName(serverName) || "UnknownUser" });
+		const fromSettings = auth.resolved();
 		const sessionId = ServerManagerAuthenticationProvider.sessionId(serverName, auth.username);
 		const credentialKey = ServerManagerAuthenticationProvider.credentialKey(sessionId);
 		const approve = async () => {
@@ -144,8 +147,8 @@ export class ServerManagerAuthenticationProvider implements AuthenticationProvid
 				throw new Error(`${AUTHENTICATION_PROVIDER_LABEL}: Sending the credential to a new destination was not allowed.`);
 			}
 		};
-		const saved = this._sessions.some((s) => s.id === sessionId && s.accessToken) || await this.secretStorage.get(credentialKey) !== undefined;
-		if (saved) {
+		const current = this._sessions.find((s) => s.id === sessionId);
+		if (current ? !await this._isApproved(current) : !fromSettings && await this.secretStorage.get(credentialKey) !== undefined) {
 			await approve();
 		}
 		// Return existing session if found
@@ -175,7 +178,7 @@ export class ServerManagerAuthenticationProvider implements AuthenticationProvid
 			auth.resolve({ accessToken });
 		}
 		if (auth.resolved()) {
-			return this._finalizeSession(serverName, auth);
+			return this._finalizeSession(serverName, auth, fromSettings);
 		} else {
 			throw new Error(`${AUTHENTICATION_PROVIDER_LABEL}: Sign-in was cancelled or failed.`);
 		}
@@ -340,9 +343,17 @@ export class ServerManagerAuthenticationProvider implements AuthenticationProvid
 		return password;
 	}
 
-	private async _finalizeSession(serverName: string, auth: ResolvedAuthorization): Promise<AuthenticationSession> {
+	private async _isApproved(session: ServerManagerAuthenticationSession): Promise<boolean> {
+		return !session.accessToken || this._settingsSessions.has(session)
+			|| hostsApproved(this.secretStorage, ServerManagerAuthenticationProvider.credentialKey(session.id), session.serverName);
+	}
+
+	private async _finalizeSession(serverName: string, auth: ResolvedAuthorization, fromSettings: boolean): Promise<AuthenticationSession> {
 		// We have all we need to create the session object
 		const session = new ServerManagerAuthenticationSession(serverName, auth.username, auth.accessToken);
+		if (fromSettings) {
+			this._settingsSessions.add(session);
+		}
 		// Update this._sessions and raise the event to notify
 		const added: AuthenticationSession[] = [];
 		const changed: AuthenticationSession[] = [];
@@ -367,7 +378,7 @@ export class ServerManagerAuthenticationProvider implements AuthenticationProvid
 			return true;
 		}
 		// Testing the session would send its credential, which needs approval first
-		if (session.accessToken && !await hostsApproved(this.secretStorage, ServerManagerAuthenticationProvider.credentialKey(session.id), session.serverName)) {
+		if (!await this._isApproved(session)) {
 			return true;
 		}
 		const serverSpec = await getServerSpec(session.serverName);
@@ -391,7 +402,7 @@ export class ServerManagerAuthenticationProvider implements AuthenticationProvid
 				}
 				if (!refreshed) {
 					const credentialKey = ServerManagerAuthenticationProvider.credentialKey(session.id);
-					if (await savedForElsewhere(this.secretStorage, credentialKey, session.serverName, serverSpec.webServer)) {
+					if (!this._settingsSessions.has(session) && await savedForElsewhere(this.secretStorage, credentialKey, session.serverName, serverSpec.webServer)) {
 						return true;
 					}
 					if (isOAuth2) { logger?.warn(`OAuth2 [${session.id}]: refresh unavailable, signing out (re-login required)`); }
